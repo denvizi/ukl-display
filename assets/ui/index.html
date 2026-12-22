@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>UKL Display</title>
+  <style>/*__STYLES_CSS__*/</style>
+</head>
+<body class="dark backdrop-acrylic">
+  <div class="shell">
+    <aside class="nav">
+      <div class="nav-brand">
+        <div class="brand-dot" id="brandDot"></div>
+        <div>
+          <div class="brand-title">UKL Display</div>
+          <div class="brand-ver" id="brandVer">v2.1.0</div>
+        </div>
+      </div>
+      <nav class="nav-items" id="navItems">
+        <button class="nav-btn active" data-page="home">
+          <span class="nav-ico">⌂</span><span data-i18n="nav_home">Главная</span>
+        </button>
+        <button class="nav-btn" data-page="hotkeys">
+          <span class="nav-ico">⌘</span><span data-i18n="nav_hotkeys">Горячие клавиши</span>
+        </button>
+        <button class="nav-btn" data-page="settings">
+          <span class="nav-ico">⚙</span><span data-i18n="nav_settings">Настройки</span>
+        </button>
+        <button class="nav-btn" data-page="about">
+          <span class="nav-ico">ⓘ</span><span data-i18n="nav_about">О программе</span>
+        </button>
+      </nav>
+      <div class="nav-footer" id="navDevicePill">
+        <div class="nav-footer-top">
+          <span class="dot" id="navDot"></span>
+          <span class="nav-footer-name" id="navDeviceName">...</span>
+        </div>
+        <div class="nav-footer-meta" id="navStatusMeta">...</div>
+      </div>
+    </aside>
+
+    <main class="content">
+      <!-- HOME -->
+      <section class="page active" id="page-home">
+        <header class="page-head">
+          <div>
+            <h1 data-i18n="app_title">UKL Display</h1>
+            <p class="muted" data-i18n="app_subtitle"></p>
+          </div>
+          <div class="head-actions">
+            <button class="btn" id="btnReconnect" data-i18n="btn_reconnect">Переподключить</button>
+          </div>
+        </header>
+
+        <div class="grid-2">
+          <div class="card night-card">
+            <div class="card-title" data-i18n="sec_night_mode">Ночной режим</div>
+            <div class="night-row">
+              <label class="field-inline">
+                <span class="nowrap" data-i18n="night_from">С часа</span>
+                <input type="number" id="nightStart" min="0" max="23" class="num-input" />
+              </label>
+              <span class="muted nowrap">—</span>
+              <label class="field-inline">
+                <span class="nowrap" data-i18n="night_to">До часа</span>
+                <input type="number" id="nightEnd" min="0" max="23" class="num-input" />
+              </label>
+              <span class="pill night-badge" id="dayNightBadge">DAY</span>
+            </div>
+            <div class="day-timeline" id="dayTimeline">
+              <div class="tl-track">
+                <div class="tl-bar" id="tlBar"></div>
+                <div class="tl-now" id="tlNow"></div>
+              </div>
+              <div class="tl-ticks">
+                <span>00</span>
+                <span>06</span>
+                <span>12</span>
+                <span>18</span>
+                <span>24</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head-row ind-card-head">
+              <div class="card-title" data-i18n="sec_indicators">Индикаторы</div>
+              <span class="pill ind-device-badge hidden" id="indDeviceBadge"></span>
+            </div>
+            <div class="ind-list" id="indicatorsList"></div>
+          </div>
+        </div>
+
+        <div class="card hidden" id="effectCard">
+          <div class="card-head-row effect-card-head">
+            <div class="effect-head-left">
+              <div class="card-title" data-i18n="sec_effect">Эффект подсветки</div>
+              <span class="pill ind-device-badge hidden" id="effectDeviceBadge"></span>
+            </div>
+            <div class="effect-head-right">
+              <select class="select effect-select" id="selDeviceEffect"></select>
+              <button class="btn btn-sm hidden" id="btnResetEffect" data-i18n="btn_reset_effect">Сброс</button>
+            </div>
+          </div>
+          <p class="muted effect-desc hidden" id="effectDesc"></p>
+          <div class="effect-params-grid hidden" id="effectParamsGrid"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head-row">
+            <div class="card-title" data-i18n="sec_layouts">Keyboard Layouts</div>
+            <div class="row-inline">
+              <button class="btn" id="btnRescanLayouts" data-i18n="btn_rescan_layouts">Rescan</button>
+              <button class="btn btn-accent" id="btnAddLayout" data-i18n="btn_add_layout">+ Add current</button>
+            </div>
+          </div>
+          <div class="layouts-list" id="layoutsList"></div>
+        </div>
+      </section>
+
+      <!-- HOTKEYS -->
+      <section class="page" id="page-hotkeys">
+        <header class="page-head">
+          <div>
+            <h1 data-i18n="nav_hotkeys">Горячие клавиши</h1>
+            <p class="muted" data-i18n="hotkeys_hint"></p>
+          </div>
+          <div class="head-actions">
+            <button class="btn btn-accent" id="btnAddHotkey" data-i18n="btn_add_hotkey">+ Добавить сочетание</button>
+          </div>
+        </header>
+        <div class="hotkeys-list" id="hotkeysList"></div>
+      </section>
+
+      <!-- SETTINGS -->
+      <section class="page" id="page-settings">
+        <header class="page-head">
+          <div>
+            <h1 data-i18n="nav_settings">Настройки</h1>
+          </div>
+          <div class="head-actions">
+            <button class="btn" id="btnImportLegacy" data-i18n="btn_import_legacy">Импорт из rgb_config.json</button>
+          </div>
+        </header>
+
+        <div class="card">
+          <div class="card-title" data-i18n="sec_appearance">Внешний вид и система</div>
+          <div class="form-grid">
+            <label data-i18n="label_language">Язык</label>
+            <select id="selLanguage" class="select">
+              <option value="ru">Русский</option>
+              <option value="en">English</option>
+            </select>
+
+            <label data-i18n="label_theme">Тема</label>
+            <select id="selTheme" class="select">
+              <option value="system" data-i18n="theme_system">Системная</option>
+              <option value="light" data-i18n="theme_light">Светлая</option>
+              <option value="dark" data-i18n="theme_dark">Тёмная</option>
+            </select>
+
+            <label data-i18n="label_backdrop">Материал окна</label>
+            <select id="selBackdrop" class="select">
+              <option value="acrylic" data-i18n="backdrop_acrylic">Acrylic</option>
+              <option value="mica" data-i18n="backdrop_mica">Mica</option>
+              <option value="normal" data-i18n="backdrop_normal">Обычный</option>
+            </select>
+
+            <label data-i18n="label_autostart">Автозапуск</label>
+            <label class="switch"><input type="checkbox" id="chkAutostart" /><span class="slider-sw"></span></label>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title" data-i18n="sec_profiles">Профили</div>
+          <div class="row-inline wrap">
+            <select id="selProfile" class="select grow"></select>
+            <button class="btn btn-danger" id="btnDeleteProfile" data-i18n="btn_delete">Удалить</button>
+          </div>
+          <div class="row-inline wrap" style="margin-top:10px">
+            <input type="text" id="inpProfileName" class="input grow" />
+            <button class="btn btn-accent" id="btnSaveProfile" data-i18n="btn_save">Сохранить</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head-row">
+            <div class="card-title" data-i18n="sec_drivers">Драйверы клавиатур</div>
+            <button class="btn" id="btnReloadDrivers" data-i18n="btn_reload_drivers">Обновить драйверы</button>
+          </div>
+          <div class="drivers-chips" id="driversList"></div>
+          <div class="form-grid" style="margin-top:12px">
+            <label data-i18n="label_active_driver">Активный драйвер</label>
+            <select id="selActiveDriver" class="select"></select>
+
+            <label data-i18n="label_idle_pause">Пауза keepalive 2.4G (с)</label>
+            <input type="number" id="inpIdlePause" min="0" max="3600" class="num-input" />
+
+            <label data-i18n="label_openrgb_enabled">OpenRGB SDK (TCP)</label>
+            <label class="switch"><input type="checkbox" id="chkOpenRgb" /><span class="slider-sw"></span></label>
+
+            <label data-i18n="label_openrgb_host">OpenRGB Хост</label>
+            <input type="text" id="inpOpenRgbHost" class="input" />
+
+            <label data-i18n="label_openrgb_port">OpenRGB Порт</label>
+            <input type="number" id="inpOpenRgbPort" min="1" max="65535" class="num-input" />
+
+            <label data-i18n="label_openrgb_device">Устройство OpenRGB</label>
+            <input type="text" id="inpOpenRgbDevice" class="input" />
+          </div>
+        </div>
+      </section>
+
+      <!-- ABOUT -->
+      <section class="page" id="page-about">
+        <header class="page-head">
+          <div><h1 data-i18n="nav_about">О программе</h1></div>
+        </header>
+        <div class="card">
+          <h2 style="margin:0 0 8px 0">UKL Display <span id="aboutVer" class="muted"></span></h2>
+          <p data-i18n="about_desc"></p>
+          <p class="muted small" data-i18n="about_stack"></p>
+          <div class="paths-box" id="pathsBox"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- INTERACTIVE KEYMAP MODAL -->
+  <div class="modal-overlay hidden" id="keysModal">
+    <div class="modal">
+      <div class="modal-head">
+        <div>
+          <h3 id="keysModalTitle" data-i18n="keys_modal_title">Выбор клавиш</h3>
+          <div class="muted small" data-i18n="keys_modal_hint"></div>
+        </div>
+        <div class="pill" id="keysCountBadge">0</div>
+      </div>
+      <div class="keymap-board" id="keymapBoard"></div>
+      <div class="modal-foot">
+        <button class="btn btn-danger" id="btnKeysClear" data-i18n="btn_clear">Очистить</button>
+        <div style="flex:1"></div>
+        <button class="btn" id="btnKeysCancel" data-i18n="btn_cancel">Отмена</button>
+        <button class="btn btn-accent" id="btnKeysSave" data-i18n="btn_save">Сохранить</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- FLUENT COLOR PICKER POPOVER -->
+  <div class="cp-popover hidden" id="colorPicker" role="dialog" aria-label="Color Picker">
+    <div class="cp-sv" id="cpSv">
+      <div class="cp-sv-white"></div>
+      <div class="cp-sv-black"></div>
+      <div class="cp-sv-thumb" id="cpSvThumb"></div>
+    </div>
+    <div class="cp-hue" id="cpHue">
+      <div class="cp-hue-thumb" id="cpHueThumb"></div>
+    </div>
+    <div class="cp-inputs">
+      <div class="cp-preview-dot" id="cpPreviewDot"></div>
+      <label class="cp-field cp-field-hex">
+        <span>HEX</span>
+        <input type="text" id="cpHex" class="input cp-input" maxlength="7" spellcheck="false" autocomplete="off" />
+      </label>
+      <label class="cp-field">
+        <span>R</span>
+        <input type="number" id="cpR" class="input cp-input cp-rgb" min="0" max="255" />
+      </label>
+      <label class="cp-field">
+        <span>G</span>
+        <input type="number" id="cpG" class="input cp-input cp-rgb" min="0" max="255" />
+      </label>
+      <label class="cp-field">
+        <span>B</span>
+        <input type="number" id="cpB" class="input cp-input cp-rgb" min="0" max="255" />
+      </label>
+    </div>
+    <div class="cp-presets" id="cpPresets"></div>
+  </div>
+
+  <script>/*__APP_JS__*/</script>
+</body>
+</html>

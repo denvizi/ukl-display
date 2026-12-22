@@ -1,0 +1,88 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test --locked
+
+      - name: Build stripped release binary (no local paths or PDB)
+        shell: pwsh
+        run: |
+          $sysroot = (rustc --print sysroot).Trim()
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          $workspace = (Get-Location).Path
+          $env:RUSTFLAGS = @(
+            "--remap-path-prefix=$workspace=."
+            "--remap-path-prefix=$cargoHome=cargo"
+            "--remap-path-prefix=$sysroot=rustc"
+            "-C debuginfo=0"
+            "-C link-arg=/DEBUG:NONE"
+          ) -join " "
+          cargo build --release --locked
+
+      - name: Verify no local paths leaked into binary
+        shell: pwsh
+        run: |
+          $exePath = (Resolve-Path "target/release/ukl-display.exe").Path
+          $bytes = [System.IO.File]::ReadAllBytes($exePath)
+          $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
+          $workspace = (Get-Location).Path
+          $patterns = @($workspace, $env:USERPROFILE, $env:USERNAME) | Where-Object { $_ -and $_.Length -ge 3 }
+          foreach ($pat in $patterns) {
+            if ($ascii.IndexOf($pat, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+              throw "Leaked path pattern '$pat' found in ukl-display.exe"
+            }
+          }
+          Write-Host "Binary path leak check passed."
+
+      - name: Package release archive & SHA256
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "dev" }
+          $stage = "release-stage"
+          New-Item -ItemType Directory -Force -Path "$stage/drivers" | Out-Null
+          Copy-Item "target/release/ukl-display.exe" "$stage/"
+          Copy-Item "drivers/*.lua" "$stage/drivers/"
+          Copy-Item "drivers/README.md" "$stage/drivers/"
+          Copy-Item "LICENSE" "$stage/"
+          Copy-Item "README.md" "$stage/"
+
+          $zipName = "ukl-display-$tag-win-x64.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath $zipName -Force
+          $hash = (Get-FileHash -Path $zipName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $zipName" | Set-Content -Path "$zipName.sha256" -Encoding ascii -NoNewline
+
+          "ZIP_NAME=$zipName" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "SHA_NAME=$zipName.sha256" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" `
+            "$env:ZIP_NAME" `
+            "$env:SHA_NAME" `
+            --title "UKL Display ${{ github.ref_name }}" `
+            --generate-notes
