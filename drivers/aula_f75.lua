@@ -349,7 +349,7 @@ return {
       input_len = 20,
       report_id = REPORT_ID_24G,
       keepalive_ms = 800,
-      min_frame_gap_ms = 8,
+      min_frame_gap_ms = 4,
       idle_pause = true,
       async_events = true,
     },

@@ -27,8 +27,9 @@ use crate::win32::events::{
     FOCUS_LATE_MS, FOCUS_SETTLE_MS, HidDeviceNotification, LAYOUT_FAST_MS, LAYOUT_LATE_MS,
     LOCK_CHECK_MS, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND,
     WM_APP_FOCUS_CHANGED, WM_APP_SHOW_SETTINGS, WM_APP_UI_IPC, WM_APP_WORKER_EVENT, WinEventHooks,
-    current_layout_id, current_lock_states, installed_system_layouts, is_layout_switch_vk,
-    is_lock_vk, local_hms, parse_raw_keyboard, pick_open_file, register_keyboard_raw_input,
+    current_layout_id, current_lock_states, current_non_transient_foreground,
+    installed_system_layouts, is_layout_switch_trigger, is_lock_vk, local_hms, parse_raw_keyboard,
+    pick_open_file, register_keyboard_raw_input,
 };
 use crate::win32::hotkeys::{MOD_NOREPEAT, parse_combo};
 use crate::win32::tray::{
@@ -94,6 +95,7 @@ struct AppState {
     drivers_dir: PathBuf,
     config: Config,
     active_layout: u16,
+    last_fg_hwnd: isize,
     is_night: bool,
     locks: LockStates,
     preview: Option<PreviewOverride>,
@@ -862,8 +864,8 @@ unsafe extern "system" fn host_wnd_proc(
             if let Some(ev) = parse_raw_keyboard(lparam) {
                 let needs_wake = IDLE_PAUSED.load(Ordering::Relaxed);
                 let lock_key = is_lock_vk(ev.vkey);
-                let layout_key_up = ev.is_key_up && is_layout_switch_vk(ev.vkey);
-                if needs_wake || lock_key || layout_key_up {
+                let layout_key = is_layout_switch_trigger(ev.vkey, ev.is_key_up);
+                if needs_wake || lock_key || layout_key {
                     APP.with(|cell| {
                         if let Ok(mut guard) = cell.try_borrow_mut()
                             && let Some(ref mut app) = *guard
@@ -882,8 +884,8 @@ unsafe extern "system" fn host_wnd_proc(
                                     let _ = SetTimer(Some(hwnd), TIMER_LOCK_CHECK, LOCK_CHECK_MS, None);
                                 }
                             }
-                            if layout_key_up {
-                                // Immediate 0ms check + short follow-ups for async TSF/ctfmon updates
+                            if layout_key {
+                                // Immediate 0ms check + 1ms/30ms follow-ups for async TSF/ctfmon updates
                                 app.refresh_layout_and_locks(true, false);
                                 unsafe {
                                     let _ = SetTimer(Some(hwnd), TIMER_LAYOUT_FAST, LAYOUT_FAST_MS, None);
@@ -898,22 +900,37 @@ unsafe extern "system" fn host_wnd_proc(
             return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
         }
         WM_APP_FOCUS_CHANGED => {
-            // Cancel any pending keyboard-switch timers (e.g. Alt+Tab), read HKL immediately
-            // (transient shell overlays are filtered out inside current_layout_id()), and arm
-            // short settle follow-ups for UWP / TSF windows.
-            unsafe {
-                let _ = KillTimer(Some(hwnd), TIMER_LAYOUT_FAST);
-                let _ = KillTimer(Some(hwnd), TIMER_LAYOUT_LATE);
-                let _ = SetTimer(Some(hwnd), TIMER_FOCUS_SETTLE, FOCUS_SETTLE_MS, None);
-                let _ = SetTimer(Some(hwnd), TIMER_FOCUS_LATE, FOCUS_LATE_MS, None);
-            }
-            APP.with(|cell| {
-                if let Ok(mut guard) = cell.try_borrow_mut()
-                    && let Some(ref mut app) = *guard
-                {
-                    app.refresh_layout_and_locks(true, false);
+            // Distinguish real cross-window switches from same-window focus noise
+            // (e.g. Win+Space language popup closing or Alt menu bar focus):
+            // - Transient shell overlay (Win+Space popup, Alt+Tab switcher): ignore completely.
+            // - Same top-level window (fg == last_fg_hwnd): refresh immediately (0ms + 1ms/30ms).
+            // - Different top-level window (fg != last_fg_hwnd): never read at 0ms; cancel fast
+            //   timers and wait for ctfmon.exe / TSF settle (55ms + 130ms) to avoid color flash.
+            if let Some(fg) = current_non_transient_foreground() {
+                let same_window = APP.with(|cell| {
+                    if let Ok(mut guard) = cell.try_borrow_mut()
+                        && let Some(ref mut app) = *guard
+                    {
+                        if fg == app.last_fg_hwnd {
+                            app.refresh_layout_and_locks(true, false);
+                            return true;
+                        }
+                        app.last_fg_hwnd = fg;
+                    }
+                    false
+                });
+                unsafe {
+                    if same_window {
+                        let _ = SetTimer(Some(hwnd), TIMER_LAYOUT_FAST, LAYOUT_FAST_MS, None);
+                        let _ = SetTimer(Some(hwnd), TIMER_LAYOUT_LATE, LAYOUT_LATE_MS, None);
+                    } else {
+                        let _ = KillTimer(Some(hwnd), TIMER_LAYOUT_FAST);
+                        let _ = KillTimer(Some(hwnd), TIMER_LAYOUT_LATE);
+                        let _ = SetTimer(Some(hwnd), TIMER_FOCUS_SETTLE, FOCUS_SETTLE_MS, None);
+                        let _ = SetTimer(Some(hwnd), TIMER_FOCUS_LATE, FOCUS_LATE_MS, None);
+                    }
                 }
-            });
+            }
             return LRESULT(0);
         }
         WM_TIMER => {
@@ -1233,6 +1250,7 @@ fn main() {
         drivers_dir: drv_dir,
         config: cfg,
         active_layout,
+        last_fg_hwnd: current_non_transient_foreground().unwrap_or(0),
         is_night,
         locks,
         preview: None,

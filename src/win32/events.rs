@@ -22,7 +22,7 @@ use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, GetKeyboardLayout, GetKeyboardLayoutList, HKL,
+    GetAsyncKeyState, GetKeyState, GetKeyboardLayout, GetKeyboardLayoutList, HKL,
 };
 use windows::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RAWKEYBOARD, RID_INPUT,
@@ -42,15 +42,16 @@ pub const WM_APP_WORKER_EVENT: u32 = 0x8000 + 3;
 pub const WM_APP_SHOW_SETTINGS: u32 = 0x8000 + 4;
 pub const WM_APP_UI_IPC: u32 = 0x8000 + 5;
 
-/// One-shot follow-up timer delays (ms) used AFTER an immediate 0ms check:
-/// - Lock key toggle: 10ms follow-up in case toggle bit updates after keydown.
-/// - Keyboard layout switch (Alt+Shift / Win+Space): fast 10ms + late 45ms for TSF/ctfmon.
-/// - Window/focus switch: 25ms + 80ms settle for UWP / TSF thread HKL sync.
+/// One-shot timer delays (ms):
+/// - Lock key toggle: 1ms follow-up after immediate 0ms check.
+/// - Keyboard layout switch (Alt+Shift / Ctrl+Shift / Win+Space): immediate 0ms + 1ms/30ms follow-ups.
+/// - Window/focus switch: debounced 55ms + 130ms settle (NO 0ms read!) so ctfmon.exe / TSF
+///   finishes syncing the new thread's HKL before we touch the keyboard LEDs (prevents color flicker).
 pub const LOCK_CHECK_MS: u32 = 1;
-pub const LAYOUT_FAST_MS: u32 = 10;
-pub const LAYOUT_LATE_MS: u32 = 45;
-pub const FOCUS_SETTLE_MS: u32 = 25;
-pub const FOCUS_LATE_MS: u32 = 80;
+pub const LAYOUT_FAST_MS: u32 = 1;
+pub const LAYOUT_LATE_MS: u32 = 30;
+pub const FOCUS_SETTLE_MS: u32 = 55;
+pub const FOCUS_LATE_MS: u32 = 130;
 
 pub const PBT_APMSUSPEND: usize = 0x0004;
 pub const PBT_APMRESUMESUSPEND: usize = 0x0007;
@@ -120,11 +121,47 @@ pub fn is_lock_vk(vk: u16) -> bool {
     matches!(vk, 0x14 | 0x90 | 0x91)
 }
 
-pub fn is_layout_switch_vk(vk: u16) -> bool {
-    matches!(
-        vk,
-        0x10 | 0x11 | 0x12 | 0x20 | 0x5B | 0x5C | 0xA0 | 0xA1 | 0xA2 | 0xA3 | 0xA4 | 0xA5
-    )
+fn is_vk_down(vk: i32) -> bool {
+    unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 }
+}
+
+fn is_shift_down() -> bool {
+    is_vk_down(0x10) || is_vk_down(0xA0) || is_vk_down(0xA1)
+}
+
+fn is_ctrl_down() -> bool {
+    is_vk_down(0x11) || is_vk_down(0xA2) || is_vk_down(0xA3)
+}
+
+fn is_alt_down() -> bool {
+    is_vk_down(0x12) || is_vk_down(0xA4) || is_vk_down(0xA5)
+}
+
+fn is_win_down() -> bool {
+    is_vk_down(0x5B) || is_vk_down(0x5C)
+}
+
+/// Returns true when a raw keyboard event actually corresponds to a Windows layout switch combo.
+/// - On key-down: triggers ONLY when a real layout-switch pair is held (Alt+Shift, Ctrl+Shift,
+///   Win+Space, or Grave), avoiding false triggers on plain Alt (Alt+Tab) or Ctrl (Ctrl+C).
+/// - On key-up: triggers on Shift/Alt/Ctrl/Win/Space (when Win held) to catch release-triggered
+///   switches like Alt+Shift or Ctrl+Shift.
+pub fn is_layout_switch_trigger(vk: u16, is_key_up: bool) -> bool {
+    match vk {
+        // Shift: on key-down only if Alt or Ctrl is also held; always on key-up
+        0x10 | 0xA0 | 0xA1 => is_key_up || is_alt_down() || is_ctrl_down(),
+        // Ctrl: on key-down only if Shift is also held; always on key-up
+        0x11 | 0xA2 | 0xA3 => is_key_up || is_shift_down(),
+        // Alt: on key-down only if Shift is also held (never on lone Alt for Alt+Tab!); always on key-up
+        0x12 | 0xA4 | 0xA5 => is_key_up || is_shift_down(),
+        // Win: on key-up (closes Win+Space switcher)
+        0x5B | 0x5C => is_key_up,
+        // Space: only when Win is held (Win+Space switches on key-down!)
+        0x20 => is_win_down(),
+        // Grave accent (`): some Windows configs bind layout switch to Grave / Alt+Grave
+        0xC0 => !is_key_up || is_shift_down() || is_ctrl_down() || is_alt_down(),
+        _ => false,
+    }
 }
 
 /// Zero-allocation ASCII comparison against a UTF-16 window class name buffer.
@@ -193,6 +230,23 @@ unsafe fn layout_id_for_uwp_frame(fg: HWND, host_pid: u32) -> Option<u16> {
         return None;
     }
     unsafe { layout_id_for_tid(tid) }
+}
+
+/// Returns the current foreground top-level HWND as `isize`, or `None` if it is null,
+/// invalid, or a transient shell overlay (like Task Switcher or Win+Space language popup).
+pub fn current_non_transient_foreground() -> Option<isize> {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() || !IsWindow(Some(fg)).as_bool() {
+            return None;
+        }
+        let mut cls_buf = [0u16; 64];
+        let cls_len = GetClassNameW(fg, &mut cls_buf).max(0) as usize;
+        if is_transient_shell_class_utf16(&cls_buf[..cls_len]) {
+            return None;
+        }
+        Some(fg.0 as isize)
+    }
 }
 
 /// Read current foreground keyboard layout ID with zero heap allocations on the hot path:
