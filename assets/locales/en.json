@@ -36,6 +36,9 @@
 
   "sec_device": "Device & Transport",
   "sec_night_mode": "Night Mode",
+  "sec_sleep_timeout": "Sleep Timeout",
+  "sleep_connect_via": "Connect via {transport}",
+  "sleep_wake_device": "Wake keyboard",
   "sec_indicators": "Indicators (Caps / Num / Scroll)",
   "sec_effect": "Lighting Effect",
   "sec_layouts": "Keyboard Layouts",

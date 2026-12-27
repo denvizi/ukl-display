@@ -5,7 +5,8 @@ use crate::config::{
     Config, DeviceEffectConfig, HotkeyEntry, IndicatorsConfig, UiTheme, WindowBackdrop,
 };
 use crate::model::{
-    DeviceStatus, EffectSpec, IndicatorKind, KeyMap, LockStates, layout_display_name,
+    DeviceStatus, EffectSpec, IndicatorKind, KeyMap, LockStates, SleepTimeoutState,
+    layout_display_name,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -17,6 +18,7 @@ pub struct UiSnapshot {
     pub indicators: IndicatorsConfig,
     pub effects: Vec<EffectSpec>,
     pub active_effect: DeviceEffectConfig,
+    pub sleep_timeout: SleepTimeoutState,
     pub locale: HashMap<String, String>,
     pub dark_effective: bool,
     pub active_layout: String,
@@ -94,6 +96,9 @@ pub enum UiCommand {
         value: serde_json::Value,
     },
     ResetDeviceEffectParams,
+    SetSleepTimeout {
+        seconds: u32,
+    },
     PreviewFull {
         color: String,
     },

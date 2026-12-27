@@ -6,7 +6,9 @@ use crate::backend::openrgb::OpenRgbClient;
 use crate::backend::{RgbBackend, TransportSpec, WorkerCommand, WorkerEvent};
 use crate::config::Config;
 use crate::hid::{AsyncHidReader, HidIo, WinHidDevice, enumerate_hid};
-use crate::model::{ConnectionState, DeviceStatus, EffectSpec, RenderFrame, TransportKind};
+use crate::model::{
+    ConnectionState, DeviceStatus, EffectSpec, RenderFrame, SleepTimeoutState, TransportKind,
+};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,6 +28,7 @@ struct ActiveLuaConn {
     online: bool,
     battery_pct: Option<u8>,
     charging: Option<bool>,
+    sleep_timeout_secs: Option<u32>,
 }
 
 impl ActiveLuaConn {
@@ -374,6 +377,9 @@ impl WorkerRunner {
                     }
                 }
             }
+            WorkerCommand::SetSleepTimeout(seconds) => {
+                self.handle_set_sleep_timeout(seconds);
+            }
             WorkerCommand::PowerSuspend => {
                 crate::log_info!("worker", "OS suspend: stopping AsyncHidReader & closing HID");
                 self.suspended = true;
@@ -534,6 +540,21 @@ impl WorkerRunner {
                             had_probe_failure = true;
                             continue;
                         }
+                        let sleep_timeout_secs = if drv.sleep_timeout_spec_for(&tr.id).is_some() {
+                            match drv.get_sleep_timeout(&tr.id, &dev) {
+                                Ok(v) => v,
+                                Err(e) => {
+                                    crate::log_warn!(
+                                        "worker",
+                                        "Driver '{}' get_sleep_timeout failed: {e:#}",
+                                        drv.id
+                                    );
+                                    None
+                                }
+                            }
+                        } else {
+                            None
+                        };
                         let mut conn = ActiveLuaConn {
                             driver_idx: d_idx,
                             transport: tr,
@@ -543,24 +564,27 @@ impl WorkerRunner {
                             online: true,
                             battery_pct: outcome.battery,
                             charging: outcome.charging,
+                            sleep_timeout_secs,
                         };
-                        // Start AsyncHidReader STRICTLY AFTER probe() and init()!
+                        // Start AsyncHidReader STRICTLY AFTER probe(), init(), and get_sleep_timeout()!
                         conn.start_async_reader_if_needed(&self.tx_self);
                         let km = drv.keymap.clone();
                         let effs = drv.effects.clone();
                         crate::log_info!(
                             "worker",
-                            "Connected '{}' via '{}' (online=true, battery={:?}, charging={:?})",
+                            "Connected '{}' via '{}' (online=true, battery={:?}, charging={:?}, sleep_s={:?})",
                             drv.id,
                             conn.transport.id,
                             conn.battery_pct,
-                            conn.charging
+                            conn.charging,
+                            conn.sleep_timeout_secs
                         );
                         self.active = ActiveBackend::Lua(conn);
                         self.effect_epoch = Instant::now();
                         self.retry_attempts = 0;
                         (self.on_event)(WorkerEvent::KeyMapChanged(km));
                         (self.on_event)(WorkerEvent::EffectsCatalogChanged(effs));
+                        self.emit_sleep_timeout();
                         self.emit_status();
                         // allow_reprobe = false breaks any mutual recursion with discover_and_connect!
                         self.send_desired_frame(false);
@@ -576,6 +600,7 @@ impl WorkerRunner {
                             online: false,
                             battery_pct: outcome.battery,
                             charging: outcome.charging,
+                            sleep_timeout_secs: None,
                         };
                         conn.start_async_reader_if_needed(&self.tx_self);
                         crate::log_info!(
@@ -607,6 +632,7 @@ impl WorkerRunner {
                     (self.on_event)(WorkerEvent::EffectsCatalogChanged(vec![
                         EffectSpec::static_default(),
                     ]));
+                    self.emit_sleep_timeout();
                     self.emit_status();
                     self.send_desired_frame(false);
                     return;
@@ -636,6 +662,7 @@ impl WorkerRunner {
                 self.schedule_retry();
             }
         }
+        self.emit_sleep_timeout();
         self.emit_status();
     }
 
@@ -680,23 +707,129 @@ impl WorkerRunner {
         }
         if status_dirty {
             self.emit_status();
+            self.emit_sleep_timeout();
         }
         if became_online && !self.suspended {
-            // Stop AsyncHidReader BEFORE invoking driver's on_reconnect (prevents concurrent hid.read race)
+            // Stop AsyncHidReader BEFORE invoking driver's on_reconnect / get_sleep_timeout
+            // (prevents concurrent hid.read race)
+            let mut sleep_updated = false;
             if let ActiveBackend::Lua(ref mut conn) = self.active {
                 let drv = &self.registry.drivers[conn.driver_idx];
-                if drv.has_on_reconnect() {
+                let need_reconnect = drv.has_on_reconnect();
+                let need_sleep = conn.sleep_timeout_secs.is_none()
+                    && drv.sleep_timeout_spec_for(&conn.transport.id).is_some();
+                if need_reconnect || need_sleep {
                     conn.stop_async_reader();
-                    if let Err(e) = drv.on_reconnect(&conn.transport.id, &conn.device) {
+                    if need_reconnect
+                        && let Err(e) = drv.on_reconnect(&conn.transport.id, &conn.device)
+                    {
                         crate::log_warn!("worker", "Lua on_reconnect error: {e:#}");
+                    }
+                    if need_sleep {
+                        match drv.get_sleep_timeout(&conn.transport.id, &conn.device) {
+                            Ok(v) => {
+                                conn.sleep_timeout_secs = v;
+                                sleep_updated = true;
+                            }
+                            Err(e) => {
+                                crate::log_warn!("worker", "Lua get_sleep_timeout error: {e:#}");
+                            }
+                        }
                     }
                     conn.start_async_reader_if_needed(&self.tx_self);
                 }
+            }
+            if sleep_updated {
+                self.emit_sleep_timeout();
             }
             if self.desired_frame.is_some() {
                 self.frame_dirty = true;
             }
         }
+    }
+
+    fn handle_set_sleep_timeout(&mut self, seconds: u32) {
+        if self.suspended {
+            return;
+        }
+        let mut updated = false;
+        if let ActiveBackend::Lua(ref mut conn) = self.active
+            && conn.online
+        {
+            let drv = &self.registry.drivers[conn.driver_idx];
+            if drv.sleep_timeout_spec_for(&conn.transport.id).is_some() {
+                // Strictly stop AsyncHidReader BEFORE synchronous read-modify-write!
+                conn.stop_async_reader();
+                match drv.set_sleep_timeout(&conn.transport.id, &conn.device, seconds) {
+                    Ok(()) => {
+                        conn.sleep_timeout_secs = Some(seconds);
+                        updated = true;
+                        crate::log_info!(
+                            "worker",
+                            "Updated '{}' ({}) hardware sleep timeout to {}s",
+                            drv.id,
+                            conn.transport.id,
+                            seconds
+                        );
+                    }
+                    Err(e) => {
+                        crate::log_warn!(
+                            "worker",
+                            "Failed to set sleep timeout ({}s) on '{}': {e:#}",
+                            seconds,
+                            drv.id
+                        );
+                    }
+                }
+                conn.start_async_reader_if_needed(&self.tx_self);
+            }
+        }
+        if updated {
+            self.emit_sleep_timeout();
+            if self.desired_frame.is_some() {
+                self.frame_dirty = true;
+            }
+        }
+    }
+
+    fn emit_sleep_timeout(&self) {
+        let state = match &self.active {
+            ActiveBackend::Lua(conn) => {
+                let drv = &self.registry.drivers[conn.driver_idx];
+                if let Some(ref spec) = drv.sleep_timeout
+                    && !spec.options.is_empty()
+                {
+                    let on_supported_transport = spec.supports_transport(&conn.transport.id);
+                    let available = conn.online && on_supported_transport;
+                    let required_transport = if !on_supported_transport {
+                        spec.transports.first().map(|req_id| {
+                            match drv.transports.iter().find(|t| t.id == *req_id).map(|t| t.kind) {
+                                Some(TransportKind::Wireless) => "2.4 GHz".to_string(),
+                                Some(TransportKind::Wired) => "USB".to_string(),
+                                _ => req_id.clone(),
+                            }
+                        })
+                    } else {
+                        None
+                    };
+                    SleepTimeoutState {
+                        supported: true,
+                        available,
+                        required_transport,
+                        current_seconds: if available {
+                            conn.sleep_timeout_secs
+                        } else {
+                            None
+                        },
+                        options: spec.options.clone(),
+                    }
+                } else {
+                    SleepTimeoutState::default()
+                }
+            }
+            _ => SleepTimeoutState::default(),
+        };
+        (self.on_event)(WorkerEvent::SleepTimeoutChanged(state));
     }
 
     fn schedule_retry(&mut self) {

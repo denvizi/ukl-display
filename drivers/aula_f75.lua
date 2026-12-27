@@ -12,12 +12,20 @@
 --       - NEVER sends 0x04/0x02/0x09 (Flash) or 0x06 (Factory Reset)!
 
 local REPORT_ID_24G = 0x13
+local CMD_24G_SET_LED = 0x04
 local CMD_24G_ONLINE = 0x07
 local CMD_24G_EVENT = 0x0A
+local CMD_24G_GET_LED = 0x44
 local CMD_24G_BATTERY = 0x4A
 local CMD_24G_LIVE = 0x88
 local MAX_24G_PAYLOAD = 200
 local CHUNK_24G_GAP_MS = 3
+
+-- Official AULA F75 wireless LED sleep values (SleepHW = seconds / 30, from KB.ini)
+local VALID_SLEEP_HW = {
+  [2] = true, [3] = true, [4] = true, [6] = true, [8] = true,
+  [10] = true, [20] = true, [30] = true, [40] = true,
+}
 
 local REPORT_ID_WIRED = 0x06
 local WIRED_REPORT_LEN = 520
@@ -217,6 +225,47 @@ local function send_24g_solid(hid, r, g, b)
   hid.write(pkt, 500)
 end
 
+-- Read 128-byte 2.4 GHz LED config block via 0x44 (validates length, 5A A5 magic, and byte[14]==0x01)
+local function read_24g_config_44(hid)
+  for _ = 1, 8 do
+    if not hid.read(20, 15) then break end
+  end
+  hid.write(build_24g_frame(CMD_24G_GET_LED, 1, 0, 0, ""), 400)
+  local chunks = {}
+  local received = 0
+  local total = nil
+  for _ = 1, 24 do
+    local p = hid.read(20, 180)
+    if not p then
+      if total and received >= total then break end
+    elseif verify_24g_packet(p) and string.byte(p, 2) == CMD_24G_GET_LED then
+      total = string.byte(p, 3) & 0x7F
+      local idx = string.byte(p, 4)
+      local plen = string.byte(p, 5) & 0x0F
+      if chunks[idx] == nil then
+        received = received + 1
+      end
+      chunks[idx] = string.sub(p, 6, 5 + plen)
+      if received >= total then break end
+    end
+  end
+  if not total or received < total then
+    return nil
+  end
+  local parts = {}
+  for i = 0, total - 1 do
+    if not chunks[i] then return nil end
+    parts[#parts + 1] = chunks[i]
+  end
+  local cfg = table.concat(parts)
+  if #cfg ~= 128 then return nil end
+  -- 1-based Lua indices: byte 15 (0-based 14) must be 0x01 for 2.4G; bytes 127..128 must be 5A A5
+  if string.byte(cfg, 15) ~= 0x01 or string.byte(cfg, 127) ~= 0x5A or string.byte(cfg, 128) ~= 0xA5 then
+    return nil
+  end
+  return cfg
+end
+
 local function clamp_u8(v)
   v = math.floor(v + 0.5)
   if v < 0 then return 0 end
@@ -358,6 +407,20 @@ return {
     per_key = true,
     solid_fast_path = true,
     battery = true,
+  },
+  sleep_timeout = {
+    transports = { "wireless_24g" },
+    options = {
+      { seconds = 60,   label = "1 min",   label_ru = "1 мин" },
+      { seconds = 90,   label = "1.5 min", label_ru = "1.5 мин" },
+      { seconds = 120,  label = "2 min",   label_ru = "2 мин" },
+      { seconds = 180,  label = "3 min",   label_ru = "3 мин" },
+      { seconds = 240,  label = "4 min",   label_ru = "4 мин" },
+      { seconds = 300,  label = "5 min",   label_ru = "5 мин" },
+      { seconds = 600,  label = "10 min",  label_ru = "10 мин" },
+      { seconds = 900,  label = "15 min",  label_ru = "15 мин" },
+      { seconds = 1200, label = "20 min",  label_ru = "20 мин" },
+    },
   },
   effects = {
     {
@@ -651,6 +714,66 @@ return {
 
   on_reconnect = function(_ctx, _hid)
     return true
+  end,
+
+  get_sleep_timeout = function(ctx, hid)
+    if ctx.transport_id ~= "wireless_24g" then
+      return nil
+    end
+    local cfg = read_24g_config_44(hid)
+    if not cfg then
+      return nil
+    end
+    -- 1-based index 25 == 0-based byte[24] (SleepHW in 30s steps)
+    local hw = string.byte(cfg, 25)
+    if not hw or hw == 0 then
+      return nil
+    end
+    return hw * 30
+  end,
+
+  set_sleep_timeout = function(ctx, hid, seconds)
+    if ctx.transport_id ~= "wireless_24g" then
+      return false
+    end
+    if type(seconds) ~= "number" or (seconds % 30) ~= 0 then
+      return false
+    end
+    local hw = seconds // 30
+    if not VALID_SLEEP_HW[hw] then
+      return false
+    end
+
+    -- Strict Read-Modify-Write on the same 2.4G transport (never write wired block!)
+    local before = read_24g_config_44(hid)
+    if not before then
+      return false
+    end
+    if string.byte(before, 25) == hw then
+      return true
+    end
+
+    local payload = string.sub(before, 1, 24) .. string.char(hw) .. string.sub(before, 26, 128)
+    local total_chunks = (#payload + 13) // 14
+    for _ = 1, 8 do
+      if not hid.read(20, 15) then break end
+    end
+    for ci = 0, total_chunks - 1 do
+      local start_pos = ci * 14 + 1
+      local chunk = string.sub(payload, start_pos, start_pos + 13)
+      hid.write(build_24g_frame(CMD_24G_SET_LED, total_chunks, ci, 0, chunk), 500)
+      if ci + 1 < total_chunks then
+        util.sleep_ms(15)
+      end
+    end
+    -- Drain echoed ACKs
+    for _ = 1, total_chunks do
+      if not hid.read(20, 120) then break end
+    end
+    util.sleep_ms(120)
+
+    local after = read_24g_config_44(hid)
+    return after ~= nil and string.byte(after, 25) == hw
   end,
 
   restore = function(_ctx, _hid)

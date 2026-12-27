@@ -13,7 +13,7 @@
         <div class="brand-dot" id="brandDot"></div>
         <div>
           <div class="brand-title">UKL Display</div>
-          <div class="brand-ver" id="brandVer">v2.1.1</div>
+          <div class="brand-ver" id="brandVer">v2.2.0</div>
         </div>
       </div>
       <nav class="nav-items" id="navItems">
@@ -53,36 +53,47 @@
         </header>
 
         <div class="grid-2">
-          <div class="card night-card">
-            <div class="card-title" data-i18n="sec_night_mode">Ночной режим</div>
-            <div class="night-row">
-              <label class="field-inline">
-                <span class="nowrap" data-i18n="night_from">С часа</span>
-                <input type="number" id="nightStart" min="0" max="23" class="num-input" />
-              </label>
-              <span class="muted nowrap">—</span>
-              <label class="field-inline">
-                <span class="nowrap" data-i18n="night_to">До часа</span>
-                <input type="number" id="nightEnd" min="0" max="23" class="num-input" />
-              </label>
-              <span class="pill night-badge" id="dayNightBadge">DAY</span>
+          <div class="home-left-col" id="homeLeftCol">
+            <div class="card night-card">
+              <div class="card-title" data-i18n="sec_night_mode">Ночной режим</div>
+              <div class="night-row">
+                <label class="field-inline">
+                  <span class="nowrap" data-i18n="night_from">С часа</span>
+                  <input type="number" id="nightStart" min="0" max="23" class="num-input" />
+                </label>
+                <span class="muted nowrap">—</span>
+                <label class="field-inline">
+                  <span class="nowrap" data-i18n="night_to">До часа</span>
+                  <input type="number" id="nightEnd" min="0" max="23" class="num-input" />
+                </label>
+                <span class="pill night-badge" id="dayNightBadge">DAY</span>
+              </div>
+              <div class="day-timeline" id="dayTimeline">
+                <div class="tl-track">
+                  <div class="tl-bar" id="tlBar"></div>
+                  <div class="tl-now" id="tlNow"></div>
+                </div>
+                <div class="tl-ticks">
+                  <span>00</span>
+                  <span>06</span>
+                  <span>12</span>
+                  <span>18</span>
+                  <span>24</span>
+                </div>
+              </div>
             </div>
-            <div class="day-timeline" id="dayTimeline">
-              <div class="tl-track">
-                <div class="tl-bar" id="tlBar"></div>
-                <div class="tl-now" id="tlNow"></div>
+
+            <div class="card sleep-card hidden" id="sleepCard">
+              <div class="sleep-card-left">
+                <div class="card-title" data-i18n="sec_sleep_timeout">Sleep Timeout</div>
+                <span class="pill ind-device-badge hidden" id="sleepDeviceBadge"></span>
               </div>
-              <div class="tl-ticks">
-                <span>00</span>
-                <span>06</span>
-                <span>12</span>
-                <span>18</span>
-                <span>24</span>
-              </div>
+              <span class="sleep-hint hidden" id="sleepHint"></span>
+              <select class="select sleep-select" id="selSleepTimeout"></select>
             </div>
           </div>
 
-          <div class="card">
+          <div class="card ind-card">
             <div class="card-head-row ind-card-head">
               <div class="card-title" data-i18n="sec_indicators">Индикаторы</div>
               <span class="pill ind-device-badge hidden" id="indDeviceBadge"></span>
@@ -277,6 +288,9 @@
     </div>
     <div class="cp-presets" id="cpPresets"></div>
   </div>
+
+  <!-- CUSTOM FLUENT DROPDOWN POPOVER (replaces WebView2 DPI-misaligned native <select>) -->
+  <div class="fluent-menu hidden" id="fluentMenu" role="listbox"></div>
 
   <script>/*__APP_JS__*/</script>
 </body>

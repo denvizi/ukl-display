@@ -1,6 +1,6 @@
 [package]
 name = "ukl-display"
-version = "2.1.1"
+version = "2.2.0"
 edition = "2024"
 description = "Event-driven Windows RGB keyboard layout & indicator daemon with Lua 5.4 HID drivers and lazy WebView2 Fluent UI"
 

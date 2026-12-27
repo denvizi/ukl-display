@@ -13,6 +13,8 @@
   let cpLastPreviewAt = 0;
   let cpLastPreviewHex = null;
   let cpPendingPreview = null;
+  let fluentMenuTarget = null;
+  let fluentMenuFocusIdx = -1;
   const CP_PREVIEW_INTERVAL_MS = 30;
 
   const COLOR_PRESETS = [
@@ -587,6 +589,79 @@
     return (isRu && ruText) ? ruText : (enText || ruText || "");
   }
 
+  function renderSleepTimeout() {
+    const leftCol = document.getElementById("homeLeftCol");
+    const card = document.getElementById("sleepCard");
+    if (!leftCol || !card) return;
+    const st = state && state.sleep_timeout;
+    const opts = (st && st.options) || [];
+    if (!st || !st.supported || opts.length === 0) {
+      card.classList.add("hidden");
+      leftCol.classList.remove("has-sleep");
+      return;
+    }
+    card.classList.remove("hidden");
+    leftCol.classList.add("has-sleep");
+
+    const badge = document.getElementById("sleepDeviceBadge");
+    if (badge) {
+      const devName = state.status && state.status.driver_name;
+      if (devName) {
+        badge.textContent = devName;
+        badge.classList.remove("hidden");
+      } else {
+        badge.classList.add("hidden");
+      }
+    }
+
+    const hintEl = document.getElementById("sleepHint");
+    const sel = document.getElementById("selSleepTimeout");
+    if (!st.available) {
+      if (fluentMenuTarget === sel) closeFluentMenu();
+      sel.classList.add("hidden");
+      if (hintEl) {
+        if (st.required_transport) {
+          hintEl.textContent = t("sleep_connect_via").replace("{transport}", st.required_transport);
+        } else {
+          hintEl.textContent = t("sleep_wake_device");
+        }
+        hintEl.classList.remove("hidden");
+      }
+      return;
+    }
+
+    if (hintEl) hintEl.classList.add("hidden");
+    sel.classList.remove("hidden");
+    sel.innerHTML = "";
+    const cur = st.current_seconds;
+    if (cur === null || cur === undefined) {
+      const ph = document.createElement("option");
+      ph.value = "";
+      ph.textContent = "—";
+      ph.disabled = true;
+      ph.selected = true;
+      sel.appendChild(ph);
+    }
+    let matched = false;
+    for (const o of opts) {
+      const opt = document.createElement("option");
+      opt.value = String(o.seconds);
+      opt.textContent = pickLoc(o.label, o.label_ru);
+      if (cur === o.seconds) {
+        opt.selected = true;
+        matched = true;
+      }
+      sel.appendChild(opt);
+    }
+    if (cur !== null && cur !== undefined && !matched) {
+      const custom = document.createElement("option");
+      custom.value = String(cur);
+      custom.textContent = `${cur}s`;
+      custom.selected = true;
+      sel.appendChild(custom);
+    }
+  }
+
   function renderEffects() {
     const card = document.getElementById("effectCard");
     if (!card) return;
@@ -1101,7 +1176,7 @@
     post({
       cmd: "set_backend_settings",
       active_driver: document.getElementById("selActiveDriver").value,
-      idle_pause_seconds: clampInt(document.getElementById("inpIdlePause").value, 0, 86400, 55),
+      idle_pause_seconds: clampInt(document.getElementById("inpIdlePause").value, 0, 86400, 65),
       openrgb_enabled: document.getElementById("chkOpenRgb").checked,
       openrgb_host: document.getElementById("inpOpenRgbHost").value.trim() || "127.0.0.1",
       openrgb_port: clampInt(document.getElementById("inpOpenRgbPort").value, 1, 65535, 6742),
@@ -1124,7 +1199,155 @@
     return map[code] || null;
   }
 
+  // --- Custom Fluent Dropdown Popover for all <select class="select"> ---
+  const fluentMenuEl = document.getElementById("fluentMenu");
+
+  function positionFluentMenu(anchor) {
+    const margin = 8;
+    const rect = anchor.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const minW = Math.max(Math.round(rect.width), 120);
+    fluentMenuEl.style.minWidth = minW + "px";
+
+    const mw = fluentMenuEl.offsetWidth || minW;
+    const mh = fluentMenuEl.offsetHeight || 160;
+
+    let left = rect.left;
+    if (left + mw > vw - margin) left = rect.right - mw;
+    if (left + mw > vw - margin) left = vw - mw - margin;
+    if (left < margin) left = margin;
+
+    let top = rect.bottom + 5;
+    if (top + mh > vh - margin) {
+      const above = rect.top - mh - 5;
+      top = above >= margin ? above : Math.max(margin, vh - mh - margin);
+    }
+    fluentMenuEl.style.left = Math.round(left) + "px";
+    fluentMenuEl.style.top = Math.round(top) + "px";
+  }
+
+  function closeFluentMenu() {
+    if (fluentMenuTarget) {
+      fluentMenuTarget.classList.remove("menu-open");
+      fluentMenuTarget = null;
+    }
+    fluentMenuFocusIdx = -1;
+    if (fluentMenuEl) fluentMenuEl.classList.add("hidden");
+  }
+
+  function updateFluentMenuFocus(nextIdx) {
+    const items = Array.from(fluentMenuEl.querySelectorAll(".fluent-menu-item:not(:disabled)"));
+    if (items.length === 0) return;
+    const clamped = ((nextIdx % items.length) + items.length) % items.length;
+    fluentMenuFocusIdx = clamped;
+    items.forEach((el, i) => el.classList.toggle("focused", i === clamped));
+    items[clamped].scrollIntoView({ block: "nearest" });
+  }
+
+  function openFluentMenu(selectEl) {
+    if (!fluentMenuEl || !selectEl || selectEl.disabled) return;
+    if (fluentMenuTarget === selectEl) {
+      closeFluentMenu();
+      return;
+    }
+    closeFluentMenu();
+    if (cpState) commitColorPicker();
+
+    fluentMenuTarget = selectEl;
+    selectEl.classList.add("menu-open");
+    fluentMenuEl.innerHTML = "";
+
+    const opts = Array.from(selectEl.options);
+    let selectedBtn = null;
+    opts.forEach((opt) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "fluent-menu-item" + (opt.selected ? " selected" : "");
+      btn.disabled = opt.disabled;
+      btn.dataset.value = opt.value;
+
+      const txt = document.createElement("span");
+      txt.textContent = opt.textContent;
+      btn.appendChild(txt);
+
+      if (opt.selected && !opt.disabled) {
+        const chk = document.createElement("span");
+        chk.className = "fluent-menu-check";
+        chk.textContent = "✓";
+        btn.appendChild(chk);
+        selectedBtn = btn;
+      }
+
+      btn.addEventListener("mousedown", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (opt.disabled) return;
+        const target = fluentMenuTarget;
+        closeFluentMenu();
+        if (target && target.value !== opt.value) {
+          target.value = opt.value;
+          target.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+      });
+      fluentMenuEl.appendChild(btn);
+    });
+
+    fluentMenuEl.classList.remove("hidden");
+    positionFluentMenu(selectEl);
+    if (selectedBtn) {
+      selectedBtn.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  document.addEventListener("mousedown", (e) => {
+    const sel = e.target && e.target.closest ? e.target.closest("select.select") : null;
+    if (sel) {
+      e.preventDefault();
+      sel.focus();
+      openFluentMenu(sel);
+      return;
+    }
+    if (fluentMenuTarget && !fluentMenuEl.contains(e.target)) {
+      closeFluentMenu();
+    }
+  });
+  window.addEventListener("resize", () => {
+    if (fluentMenuTarget) positionFluentMenu(fluentMenuTarget);
+  });
+  document.querySelector(".content").addEventListener("scroll", () => {
+    if (fluentMenuTarget) positionFluentMenu(fluentMenuTarget);
+  }, { passive: true });
+
   window.addEventListener("keydown", (e) => {
+    if (fluentMenuTarget) {
+      const items = Array.from(fluentMenuEl.querySelectorAll(".fluent-menu-item:not(:disabled)"));
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeFluentMenu();
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        updateFluentMenuFocus(fluentMenuFocusIdx + 1);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        updateFluentMenuFocus(fluentMenuFocusIdx <= 0 ? items.length - 1 : fluentMenuFocusIdx - 1);
+      } else if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        const active = items[fluentMenuFocusIdx];
+        if (active) active.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+        else closeFluentMenu();
+      }
+      return;
+    }
+    const activeSel = document.activeElement && document.activeElement.matches && document.activeElement.matches("select.select")
+      ? document.activeElement
+      : null;
+    if (activeSel && (e.key === " " || e.key === "Enter" || e.key === "ArrowDown")) {
+      e.preventDefault();
+      openFluentMenu(activeSel);
+      return;
+    }
     if (cpState) {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -1265,6 +1488,12 @@
   document.getElementById("btnResetEffect").onclick = () => {
     post({ cmd: "reset_device_effect_params" });
   };
+  document.getElementById("selSleepTimeout").onchange = (e) => {
+    const secs = parseInt(e.target.value, 10);
+    if (!Number.isNaN(secs) && secs > 0) {
+      post({ cmd: "set_sleep_timeout", seconds: secs });
+    }
+  };
 
   window.__ukldState = (newState) => {
     state = newState;
@@ -1272,11 +1501,12 @@
     applyI18n();
     renderStatus();
     renderNight();
-    if (!cpState && !isInteractingInside("indicatorsList")) renderIndicators();
-    if (!cpState && !isInteractingInside("effectCard")) renderEffects();
-    if (!cpState && !isInteractingInside("layoutsList")) renderLayouts();
-    renderHotkeys(false);
-    renderSettings();
+    if (!cpState && !fluentMenuTarget) renderSleepTimeout();
+    if (!cpState && !fluentMenuTarget && !isInteractingInside("indicatorsList")) renderIndicators();
+    if (!cpState && !fluentMenuTarget && !isInteractingInside("effectCard")) renderEffects();
+    if (!cpState && !fluentMenuTarget && !isInteractingInside("layoutsList")) renderLayouts();
+    if (!fluentMenuTarget) renderHotkeys(false);
+    if (!fluentMenuTarget) renderSettings();
     renderAbout();
   };
 

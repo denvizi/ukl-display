@@ -9,7 +9,7 @@ use crate::backend::{AsyncDriverEvent, DriverSummary, ProbeOutcome, TransportSpe
 use crate::hid::HidIo;
 use crate::model::{
     EffectParamKind, EffectParamOption, EffectParamSpec, EffectSpec, KeyCell, KeyMap, KeyOverlay,
-    Rgb, TransportKind,
+    Rgb, SleepTimeoutOption, SleepTimeoutSpec, TransportKind,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use mlua::{Function, HookTriggers, Lua, LuaOptions, RegistryKey, StdLib, Table, Value, VmState};
@@ -32,6 +32,7 @@ pub struct LoadedLuaDriver {
     pub transports: Vec<TransportSpec>,
     pub keymap: KeyMap,
     pub effects: Vec<EffectSpec>,
+    pub sleep_timeout: Option<SleepTimeoutSpec>,
     pub per_key: bool,
     lua: Lua,
     #[allow(dead_code)]
@@ -185,6 +186,7 @@ impl LoadedLuaDriver {
         }
         let keymap = parse_keymap(&module);
         let effects = parse_effects(&module);
+        let sleep_timeout = parse_sleep_timeout(&module);
         let has_set_keys = module.get::<Function>("set_keys").is_ok();
         let per_key = module
             .get::<Table>("capabilities")
@@ -237,6 +239,7 @@ impl LoadedLuaDriver {
             transports,
             keymap,
             effects,
+            sleep_timeout,
             per_key,
             lua,
             stop_flag,
@@ -403,6 +406,53 @@ impl LoadedLuaDriver {
 
     pub fn effect_spec(&self, id: &str) -> Option<&EffectSpec> {
         self.effects.iter().find(|e| e.id == id)
+    }
+
+    pub fn sleep_timeout_spec_for(&self, transport_id: &str) -> Option<&SleepTimeoutSpec> {
+        self.sleep_timeout
+            .as_ref()
+            .filter(|sp| sp.supports_transport(transport_id))
+    }
+
+    pub fn get_sleep_timeout(&self, transport_id: &str, hid: &dyn HidIo) -> Result<Option<u32>> {
+        self.reset_budget();
+        let module = self.module()?;
+        let Ok(func) = module.get::<Function>("get_sleep_timeout") else {
+            return Ok(None);
+        };
+        self.lua
+            .scope(|scope| {
+                let ctx = self.ctx_table(transport_id)?;
+                let hid_tbl = make_hid_table(&self.lua, scope, hid)?;
+                let val: Value = func.call((ctx, hid_tbl))?;
+                match val {
+                    Value::Integer(n) if n >= 0 => Ok(Some(n as u32)),
+                    Value::Number(f) if f >= 0.0 => Ok(Some(f.round() as u32)),
+                    _ => Ok(None),
+                }
+            })
+            .map_err(|e| anyhow!("Lua get_sleep_timeout('{transport_id}') failed: {e}"))
+    }
+
+    pub fn set_sleep_timeout(&self, transport_id: &str, hid: &dyn HidIo, seconds: u32) -> Result<()> {
+        self.reset_budget();
+        let module = self.module()?;
+        let func: Function = module
+            .get("set_sleep_timeout")
+            .map_err(|_| anyhow!("Driver '{}' missing set_sleep_timeout()", self.id))?;
+        self.lua
+            .scope(|scope| {
+                let ctx = self.ctx_table(transport_id)?;
+                let hid_tbl = make_hid_table(&self.lua, scope, hid)?;
+                let val: Value = func.call((ctx, hid_tbl, seconds))?;
+                if matches!(val, Value::Boolean(false)) {
+                    return Err(mlua::Error::RuntimeError(
+                        "set_sleep_timeout returned false".into(),
+                    ));
+                }
+                Ok(())
+            })
+            .map_err(|e| anyhow!("Lua set_sleep_timeout('{transport_id}', {seconds}) failed: {e}"))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -832,6 +882,42 @@ fn parse_effects(module: &Table) -> Vec<EffectSpec> {
     out
 }
 
+fn parse_sleep_timeout(module: &Table) -> Option<SleepTimeoutSpec> {
+    let tbl = module.get::<Table>("sleep_timeout").ok()?;
+    let mut transports = Vec::new();
+    if let Ok(tr_tbl) = tbl.get::<Table>("transports") {
+        for tr in tr_tbl.sequence_values::<String>().flatten() {
+            transports.push(tr);
+        }
+    }
+    let mut options = Vec::new();
+    if let Ok(opt_tbl) = tbl.get::<Table>("options") {
+        for entry in opt_tbl.sequence_values::<Table>().flatten() {
+            let Ok(seconds) = entry.get::<u32>("seconds") else {
+                continue;
+            };
+            let label = entry
+                .get::<String>("label")
+                .unwrap_or_else(|_| format!("{seconds}s"));
+            let label_ru = entry
+                .get::<String>("label_ru")
+                .unwrap_or_else(|_| label.clone());
+            options.push(SleepTimeoutOption {
+                seconds,
+                label,
+                label_ru,
+            });
+        }
+    }
+    if options.is_empty() {
+        return None;
+    }
+    Some(SleepTimeoutSpec {
+        transports,
+        options,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1213,5 +1299,103 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn aula_24g_sleep_timeout_read_modify_write_changes_only_byte_24() {
+        let drv = aula_driver();
+        assert!(drv.sleep_timeout_spec_for("wireless_24g").is_some());
+        assert!(drv.sleep_timeout_spec_for("wired").is_none());
+
+        fn make_44_chunks(cfg128: &[u8]) -> Vec<Vec<u8>> {
+            let total = cfg128.len().div_ceil(14);
+            let mut pkts = Vec::with_capacity(total);
+            for ci in 0..total {
+                let start = ci * 14;
+                let end = (start + 14).min(cfg128.len());
+                let chunk = &cfg128[start..end];
+                let mut pkt = vec![0u8; 20];
+                pkt[0] = 0x13;
+                pkt[1] = 0x44;
+                pkt[2] = total as u8;
+                pkt[3] = ci as u8;
+                pkt[4] = chunk.len() as u8;
+                pkt[5..5 + chunk.len()].copy_from_slice(chunk);
+                pkt[19] = pkt[..19].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+                pkts.push(pkt);
+            }
+            pkts
+        }
+
+        let mut cfg_before = vec![0u8; 128];
+        cfg_before[14] = 0x01; // 2.4G marker
+        cfg_before[24] = 2;    // 60s
+        cfg_before[126] = 0x5A;
+        cfg_before[127] = 0xA5;
+
+        let mut cfg_after = cfg_before.clone();
+        cfg_after[24] = 10;    // 300s (5 min)
+
+        // 1. Test get_sleep_timeout
+        let mock_get = MockHid::new();
+        {
+            let mut q = mock_get.reads.lock().unwrap();
+            for p in make_44_chunks(&cfg_before) {
+                q.push_back(p);
+            }
+        }
+        // Note: read_24g_config_44 drains stale packets until hid.read returns None,
+        // so push one None-triggering empty gap by testing via a fresh MockHid?
+        // Actually MockHid pops immediately until empty — let's test with a dedicated state:
+        // If reads has 10 packets, the initial drain loop (up to 8 reads) would consume 8!
+        // Instead verify via a stateful mock that queues 0x44 reply when 0x44 is written.
+        struct Stateful24gHid {
+            cfg: Mutex<Vec<u8>>,
+            writes: Mutex<Vec<Vec<u8>>>,
+            rx: Mutex<VecDeque<Vec<u8>>>,
+        }
+        impl HidIo for Stateful24gHid {
+            fn write(&self, data: &[u8], _timeout_ms: u32) -> Result<usize> {
+                self.writes.lock().unwrap().push(data.to_vec());
+                if data.len() == 20 && data[0] == 0x13 && data[1] == 0x44 {
+                    let cfg = self.cfg.lock().unwrap().clone();
+                    let mut q = self.rx.lock().unwrap();
+                    for p in make_44_chunks(&cfg) {
+                        q.push_back(p);
+                    }
+                } else if data.len() == 20 && data[0] == 0x13 && data[1] == 0x04 {
+                    let idx = data[3] as usize;
+                    let plen = (data[4] & 0x0F) as usize;
+                    let mut cfg = self.cfg.lock().unwrap();
+                    let off = idx * 14;
+                    cfg[off..off + plen].copy_from_slice(&data[5..5 + plen]);
+                    self.rx.lock().unwrap().push_back(data.to_vec());
+                }
+                Ok(data.len())
+            }
+            fn read(&self, _len: usize, _timeout_ms: u32) -> Result<Option<Vec<u8>>> {
+                Ok(self.rx.lock().unwrap().pop_front())
+            }
+            fn send_feature(&self, _data: &[u8]) -> Result<()> {
+                Ok(())
+            }
+            fn get_feature(&self, _report_id: u8, len: usize) -> Result<Vec<u8>> {
+                Ok(vec![0u8; len])
+            }
+        }
+
+        let shid = Stateful24gHid {
+            cfg: Mutex::new(cfg_before.clone()),
+            writes: Mutex::new(Vec::new()),
+            rx: Mutex::new(VecDeque::new()),
+        };
+
+        assert_eq!(drv.get_sleep_timeout("wireless_24g", &shid).unwrap(), Some(60));
+        drv.set_sleep_timeout("wireless_24g", &shid, 300).unwrap();
+        assert_eq!(drv.get_sleep_timeout("wireless_24g", &shid).unwrap(), Some(300));
+        assert_eq!(*shid.cfg.lock().unwrap(), cfg_after);
+
+        // Reject unsupported values without writing to device
+        assert!(drv.set_sleep_timeout("wireless_24g", &shid, 77).is_err());
     }
 }

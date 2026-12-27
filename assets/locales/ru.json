@@ -36,6 +36,9 @@
 
   "sec_device": "Устройство и канал",
   "sec_night_mode": "Ночной режим",
+  "sec_sleep_timeout": "Таймер сна",
+  "sleep_connect_via": "Подключите по {transport}",
+  "sleep_wake_device": "Нажмите клавишу",
   "sec_indicators": "Индикаторы (Caps / Num / Scroll)",
   "sec_effect": "Эффект подсветки",
   "sec_layouts": "Раскладки клавиатуры",

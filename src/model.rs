@@ -216,6 +216,38 @@ impl EffectSpec {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SleepTimeoutOption {
+    pub seconds: u32,
+    pub label: String,
+    #[serde(default)]
+    pub label_ru: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SleepTimeoutSpec {
+    pub transports: Vec<String>,
+    pub options: Vec<SleepTimeoutOption>,
+}
+
+impl SleepTimeoutSpec {
+    pub fn supports_transport(&self, transport_id: &str) -> bool {
+        if self.options.is_empty() {
+            return false;
+        }
+        self.transports.is_empty() || self.transports.iter().any(|t| t == transport_id)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SleepTimeoutState {
+    pub supported: bool,
+    pub available: bool,
+    pub required_transport: Option<String>,
+    pub current_seconds: Option<u32>,
+    pub options: Vec<SleepTimeoutOption>,
+}
+
 /// True if local hour `0..23` falls inside `[start, end)` (supports midnight wrap like `21..7`).
 pub fn is_night_hour(hour: u8, start: u8, end: u8) -> bool {
     if start == end {

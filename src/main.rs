@@ -18,7 +18,7 @@ use crate::config::{
 };
 use crate::model::{
     DeviceStatus, EffectSpec, IndicatorKind, KeyMap, LockStates, PreviewOverride, RenderFrame,
-    compute_frame, is_night_hour, ms_until_next_boundary,
+    SleepTimeoutState, compute_frame, is_night_hour, ms_until_next_boundary,
 };
 use crate::ui::ipc::{UiCommand, UiPaths, UiSnapshot};
 use crate::ui::window::{LazySettingsWindow, WM_APP_SETTINGS_CLOSED, WM_APP_SETTINGS_RESIZED};
@@ -103,6 +103,7 @@ struct AppState {
     status: DeviceStatus,
     keymap: KeyMap,
     effects: Vec<EffectSpec>,
+    sleep_timeout: SleepTimeoutState,
     drivers: Vec<DriverSummary>,
     hotkey_map: HashMap<i32, config::HotkeyEntry>,
     hotkey_errors: Vec<String>,
@@ -251,6 +252,7 @@ impl AppState {
                 .indicators_for_device(&self.status.driver_id, self.status.per_key),
             effects: self.effects.clone(),
             active_effect: self.config.effect_for_device(&self.status.driver_id),
+            sleep_timeout: self.sleep_timeout.clone(),
             locale: i18n::locale_map(&self.config.language),
             dark_effective: resolve_dark(self.config.ui_theme),
             active_layout: self.active_layout.to_string(),
@@ -325,6 +327,9 @@ impl AppState {
                 }
                 WorkerEvent::EffectsCatalogChanged(effs) => {
                     self.effects = effs;
+                }
+                WorkerEvent::SleepTimeoutChanged(st) => {
+                    self.sleep_timeout = st;
                 }
                 WorkerEvent::DriversCatalogChanged(list) => {
                     self.drivers = list;
@@ -500,6 +505,23 @@ impl AppState {
                 }
                 self.push_frame_if_changed(true);
                 self.request_ui_snapshot();
+            }
+            UiCommand::SetSleepTimeout { seconds } => {
+                // Keep 2.4G idle keepalive pause slightly AFTER hardware LED sleep (+2s) so the
+                // board turns off cleanly from the layout color without flashing onboard white first.
+                if self.config.backend.idle_pause_seconds > 0 && seconds >= 30 {
+                    let suggested = seconds.saturating_add(2).min(3600);
+                    if self.config.backend.idle_pause_seconds != suggested {
+                        self.config.backend.idle_pause_seconds = suggested;
+                        self.save_config();
+                        if let Some(ref w) = self.worker {
+                            let _ = w.tx.send(WorkerCommand::UpdateConfig(self.config.clone()));
+                        }
+                    }
+                }
+                if let Some(ref w) = self.worker {
+                    let _ = w.tx.send(WorkerCommand::SetSleepTimeout(seconds));
+                }
             }
             UiCommand::PreviewFull { color } => {
                 self.preview = Some(PreviewOverride::Full(color));
@@ -1258,6 +1280,7 @@ fn main() {
         status: DeviceStatus::default(),
         keymap: KeyMap::default(),
         effects: vec![EffectSpec::static_default()],
+        sleep_timeout: SleepTimeoutState::default(),
         drivers: Vec::new(),
         hotkey_map: HashMap::new(),
         hotkey_errors: Vec::new(),

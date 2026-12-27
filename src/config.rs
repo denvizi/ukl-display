@@ -160,7 +160,7 @@ fn default_active_driver() -> String {
 }
 
 fn default_idle_pause_seconds() -> u32 {
-    55
+    65
 }
 
 impl Default for BackendConfig {

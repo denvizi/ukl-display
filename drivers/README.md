@@ -13,6 +13,7 @@ UKL Display loads keyboard drivers dynamically from `drivers/*.lua` next to `ukl
    - [`capabilities`](#capabilities)
    - [`keymap`](#keymap)
    - [`effects`](#effects)
+   - [`sleep_timeout`](#sleep_timeout)
 3. [Callback Reference](#callback-reference)
 4. [Sandbox & Built-in APIs](#sandbox--built-in-apis)
 5. [Windows HID & Hardware Safety Rules](#windows-hid--hardware-safety-rules)
@@ -37,17 +38,20 @@ Each `.lua` file runs inside its own isolated **Lua 5.4** VM on the dedicated `r
    ├─ `{ ok = true, online = false }` -> if `async_events = true`, keep in Standby
    │                                     and start `AsyncHidReader` waiting for wake
    └─ `{ ok = true, online = true }`  -> call `init(ctx, hid)`
+                                      -> call `get_sleep_timeout(ctx, hid)` (if `sleep_timeout` declared)
                                       -> start `AsyncHidReader` (if `async_events = true`)
-                                      -> emit KeyMap / Effects / Status to UI
+                                      -> emit KeyMap / Effects / SleepTimeout / Status to UI
                                       -> send current frame immediately
 6. Steady-state loop (latest-value coalescing):
    ├─ Layout / lock / preview change -> `set_color` or `set_keys` (or `render_effect`)
    ├─ Active animated effect         -> `render_effect` at `fps` / `fps_wireless`
    ├─ `keepalive_ms > 0` (idle)      -> re-send current frame (paused after `idle_pause_seconds`
    │                                    when `idle_pause = true`)
+   ├─ User changes Sleep Timeout     -> stop `AsyncHidReader` → `set_sleep_timeout(ctx, hid, secs)`
+   │                                    → restart `AsyncHidReader` → emit SleepTimeout to UI
    └─ Unsolicited HID input packet   -> `on_event(ctx, packet)`
       └─ if `online` flips false→true:
-         stop `AsyncHidReader` → call `on_reconnect(ctx, hid)` → restart `AsyncHidReader` → re-send frame
+         stop `AsyncHidReader` → `on_reconnect` / `get_sleep_timeout` → restart `AsyncHidReader` → re-send frame
 7. Error / USB detach / OS suspend / Clean exit:
    ├─ TX error       -> stop `AsyncHidReader`, re-probe once; on repeated failure back off (2s, 4s, 8s, 15s)
    ├─ OS suspend     -> stop `AsyncHidReader`, close HID handle (no `restore`)
@@ -71,6 +75,7 @@ Each `.lua` file runs inside its own isolated **Lua 5.4** VM on the dedicated `r
 | `capabilities` | `table` | No | Declares per-key, solid fast-path, and battery capabilities. |
 | `keymap` | `table` | No | Physical keyboard layout for the interactive key picker modal in Settings. |
 | `effects` | `table[]` | No | Declarative list of RAM-only effects dynamically rendered in the UI. `"static"` is added automatically if omitted. |
+| `sleep_timeout` | `table` | No | Optional declarative hardware sleep-timeout selector (`transports`, `options`). When declared by the connected driver, UKL Display renders a dedicated Sleep Timeout card on the Home page. |
 
 ### `transports`
 
@@ -169,6 +174,29 @@ effects = {
 }
 ```
 
+### `sleep_timeout`
+
+Declares hardware LED sleep-timeout presets for keyboards that support configuring sleep timeout over HID (rendered as a compact card below **Night Mode** on the Home page):
+
+```lua
+sleep_timeout = {
+  -- Restrict to specific transport IDs (omit or leave empty `{}` to allow all transports).
+  -- When connected on another transport (e.g. USB-C while `wireless_24g` is required),
+  -- the UI displays a clear "Connect via 2.4 GHz" badge instead of the dropdown.
+  transports = { "wireless_24g" },
+  options = {
+    { seconds = 60,   label = "1 min",   label_ru = "1 мин" },
+    { seconds = 180,  label = "3 min",   label_ru = "3 мин" },
+    { seconds = 300,  label = "5 min",   label_ru = "5 мин" },
+    { seconds = 600,  label = "10 min",  label_ru = "10 мин" },
+    { seconds = 1200, label = "20 min",  label_ru = "20 мин" },
+  },
+}
+```
+
+- When the user changes the timeout in the UI and `idle_pause_seconds > 0`, UKL Display automatically aligns `idle_pause_seconds` to `seconds + 2` so the keyboard turns off cleanly from the layout color before keepalive pauses.
+- If the active driver does not declare `sleep_timeout`, the card is hidden completely.
+
 ---
 
 ## Callback Reference
@@ -219,6 +247,11 @@ Called when `on_event` transitions `online` from `false` to `true`. UKL Display 
 
 ### `restore(ctx, hid)` *(optional)*
 Called on clean application exit, driver reload, or backend switch. Use it to restore any lighting mode changed in `init()`. If your hardware auto-reverts when keepalive packets stop, simply `return true`.
+
+### `get_sleep_timeout(ctx, hid)` & `set_sleep_timeout(ctx, hid, seconds)` *(optional)*
+Optional callbacks paired with the `sleep_timeout` manifest table for keyboards whose hardware LED sleep timeout can be configured over HID:
+- `get_sleep_timeout(ctx, hid) -> integer | nil`: called on connect (before `AsyncHidReader` starts) and on wake if not yet known; returns the current hardware timeout in seconds (or `nil` if unavailable).
+- `set_sleep_timeout(ctx, hid, seconds) -> boolean`: called when the user selects a new timeout in the UI. UKL Display automatically **stops and joins `AsyncHidReader` before** invoking it and **restarts it after**, so synchronous `hid.read()` is safe. Returning `false` or raising an error keeps the previous value and logs a warning. Always perform strict Read-Modify-Write validation (check length, magic bytes, and transport marker) before writing device config blocks.
 
 ---
 

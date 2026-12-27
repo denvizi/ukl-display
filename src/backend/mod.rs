@@ -5,7 +5,10 @@ pub mod openrgb;
 pub mod worker;
 
 use crate::config::Config;
-use crate::model::{DeviceStatus, EffectSpec, KeyMap, KeyOverlay, RenderFrame, Rgb, TransportKind};
+use crate::model::{
+    DeviceStatus, EffectSpec, KeyMap, KeyOverlay, RenderFrame, Rgb, SleepTimeoutState,
+    TransportKind,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,6 +64,7 @@ pub enum WorkerCommand {
     ForceReconnect,
     ReloadDrivers,
     WakeFromIdle,
+    SetSleepTimeout(u32),
     PowerSuspend,
     PowerResume,
     /// Internal packet pushed by `AsyncHidReader` (never sent by UI).
@@ -76,6 +80,7 @@ pub enum WorkerEvent {
     StatusChanged(DeviceStatus),
     KeyMapChanged(KeyMap),
     EffectsCatalogChanged(Vec<EffectSpec>),
+    SleepTimeoutChanged(SleepTimeoutState),
     DriversCatalogChanged(Vec<DriverSummary>),
 }
 
